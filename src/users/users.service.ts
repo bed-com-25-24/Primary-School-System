@@ -94,26 +94,26 @@ export class UsersService {
     async getSubjects(userId: number): Promise<any> {
         const user = await this.usersRepository.findOne({ where: { id: userId } });
         if (!user) throw new NotFoundException(`User ${userId} not found`);
-        return { userId, subjects: (user as any).subjects || [] };
+        return { userId, subjects: user.subjects || [] };
     }
 
     async getClass(userId: number): Promise<any> {
         const user = await this.usersRepository.findOne({ where: { id: userId } });
         if (!user) throw new NotFoundException(`User ${userId} not found`);
-        return { userId, classId: (user as any).classId || null };
+        return { userId, classId: user.classId || null };
     }
 
-    async assignSubjects(userId: number, subjectIds: number[]): Promise<any> {
+    async assignSubjects(userId: number, subjects: string[]): Promise<any> {
         const user = await this.usersRepository.findOne({ where: { id: userId } });
         if (!user) throw new NotFoundException(`User ${userId} not found`);
-        await this.usersRepository.update(userId, { subjects: subjectIds } as any);
-        return { userId, subjects: subjectIds, message: 'Subjects assigned successfully' };
+        await this.usersRepository.update(userId, { subjects: subjects });
+        return { userId, subjects: subjects, message: 'Subjects assigned successfully' };
     }
 
     async assignClass(userId: number, classId: number): Promise<any> {
         const user = await this.usersRepository.findOne({ where: { id: userId } });
         if (!user) throw new NotFoundException(`User ${userId} not found`);
-        await this.usersRepository.update(userId, { classId } as any);
+        await this.usersRepository.update(userId, { classId });
         return { userId, classId, message: 'Class assigned successfully' };
     }
 }

@@ -25,4 +25,10 @@ export class User {
 
     @Column({ type: 'timestamp', nullable: true })
     otpExpiresAt?: Date;
+
+    @Column({ type: 'simple-array', nullable: true })
+    subjects?: string[];
+
+    @Column({ nullable: true })
+    classId?: number;
 }

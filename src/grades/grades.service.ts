@@ -4,6 +4,7 @@ import { Repository } from 'typeorm';
 import { Grade } from './entities/Grade.entity';
 import { CreateGradeDto } from './dto/CreateGradeDto';
 import { UpdateGradeDto } from './dto/UpdateGradeDto';
+import { getSubjectName } from 'src/common/utils/subject.util';
 
 @Injectable()
 export class GradesService {
@@ -113,7 +114,11 @@ export class GradesService {
 
     return Object.entries(subjectScores).map(([subjectId, scores]) => {
       const avg = scores.reduce((a, b) => a + b, 0) / scores.length;
-      return { subjectId: Number(subjectId), average: avg };
+      return {
+        subjectId: Number(subjectId),
+        subjectName: getSubjectName(Number(subjectId)),
+        average: avg
+      };
     });
   }
 

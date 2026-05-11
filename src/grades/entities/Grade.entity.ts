@@ -1,4 +1,5 @@
-import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn } from "typeorm";
+import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn, AfterLoad } from "typeorm";
+import { getSubjectName } from "src/common/utils/subject.util";
 
 @Entity('grades')
 export class Grade {
@@ -25,4 +26,13 @@ export class Grade {
 
     @UpdateDateColumn()
     updateAt!: Date;
+
+    subjectName?: string;
+
+    @AfterLoad()
+    populateSubjectName() {
+        if (this.subjectId) {
+            this.subjectName = getSubjectName(this.subjectId);
+        }
+    }
 }

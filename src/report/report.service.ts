@@ -7,6 +7,7 @@ import { UpdateReportDto } from './dto/update-report.dto';
 import { Class } from 'src/students/entities/class.entity';
 import { Student } from 'src/students/entities/student.entity';
 import { Grade } from 'src/grades/entities/Grade.entity';
+import { getSubjectName } from 'src/common/utils/subject.util';
 
 interface GeneratedReportInfo {
   studentId: number;
@@ -15,6 +16,7 @@ interface GeneratedReportInfo {
   reportId?: number;
   average?: number;
   grade?: string;
+  subjects?: Record<string, number>;
 }
 
 @Injectable()
@@ -30,12 +32,10 @@ export class ReportService {
     private classRepository: Repository<Class>,
   ) { }
 
-  async generateFromData(classId: number, term: string) {
-    const termNumber = parseInt(term);
+  async generateFromData(classId: number, termNumber: number) {
 
     const students = await this.studentRepository.find({
-      where: { classId: classId },
-      relations: ['class']
+      where: { classId: classId }
     });
 
     if (students.length === 0) {
@@ -51,15 +51,6 @@ export class ReportService {
           term: termNumber
         }
       });
-
-      if (existingReport) {
-        generatedReports.push({
-          studentId: student.id,
-          status: 'skipped',
-          message: 'Report already exists'
-        });
-        continue;
-      }
 
       const grades = await this.gradeRepository.find({
         where: {
@@ -81,6 +72,26 @@ export class ReportService {
       const average = total / grades.length;
       const gradeLetter = this.getGradeLetter(average);
 
+      const subjectsMap: Record<string, number> = {};
+      grades.forEach(g => subjectsMap[getSubjectName(g.subjectId)] = Number(g.score));
+
+      if (existingReport) {
+        existingReport.total = total;
+        existingReport.average = parseFloat(average.toFixed(2));
+        existingReport.grade = this.convertGradeToNumber(gradeLetter);
+        existingReport.generatedAt = new Date();
+        await this.reportRepository.save(existingReport);
+        generatedReports.push({
+          studentId: student.id,
+          status: 'updated',
+          reportId: existingReport.id,
+          average: existingReport.average,
+          grade: gradeLetter,
+          subjects: subjectsMap
+        });
+        continue;
+      }
+
       const createReportDto = new CreateReportDto();
       createReportDto.total = total;
       createReportDto.term = termNumber;
@@ -99,7 +110,8 @@ export class ReportService {
         status: 'generated',
         reportId: saved.id,
         average: createReportDto.average,
-        grade: gradeLetter
+        grade: gradeLetter,
+        subjects: subjectsMap
       });
     }
 
@@ -110,13 +122,22 @@ export class ReportService {
       order: { rank: 'ASC' }
     });
 
+    const classGrades = await this.gradeRepository.find({ where: { classId: classId, term: termNumber } });
+
+    const populatedReports = allReports.map(r => {
+      const studentGrades = classGrades.filter(g => g.studentId === r.studentId);
+      const subjectsMap: Record<string, number> = {};
+      studentGrades.forEach(g => subjectsMap[getSubjectName(g.subjectId)] = Number(g.score));
+      return { ...r, subjects: subjectsMap };
+    });
+
     return {
       message: `Generated reports for class ${classId}`,
       classId: classId,
-      term: term,
+      term: termNumber,
       totalStudents: students.length,
-      reportsGenerated: generatedReports.filter(r => r.status === 'generated').length,
-      reports: allReports
+      reportsGenerated: generatedReports.filter(r => r.status === 'generated' || r.status === 'updated').length,
+      reports: populatedReports
     };
   }
 
@@ -157,8 +178,7 @@ export class ReportService {
     return gradeMap[gradeLetter] || 70;
   }
 
-  async generateSingleStudentReport(studentId: number, term: string) {
-    const termNumber = parseInt(term);
+  async generateSingleStudentReport(studentId: number, termNumber: number) {
 
     const student = await this.studentRepository.findOne({
       where: { id: studentId }
@@ -177,7 +197,7 @@ export class ReportService {
 
     if (existingReport) {
       throw new ConflictException(
-        `Report already exists for student ${studentId} in term "${term}"`
+        `Report already exists for student ${studentId} in term "${termNumber}"`
       );
     }
 
@@ -189,7 +209,7 @@ export class ReportService {
     });
 
     if (grades.length === 0) {
-      throw new NotFoundException(`No grades found for student ${studentId} in term ${term}`);
+      throw new NotFoundException(`No grades found for student ${studentId} in term ${termNumber}`);
     }
 
     const total = grades.reduce((sum, grade) => sum + (grade.score || 0), 0);
@@ -214,6 +234,96 @@ export class ReportService {
     }
 
     return saved;
+  }
+
+  async generateStudentReportPdf(studentId: number, termNumber: number): Promise<Buffer> {
+    const student = await this.studentRepository.findOne({ where: { id: studentId } });
+    if (!student) throw new NotFoundException(`Student not found`);
+
+    const report = await this.reportRepository.findOne({ where: { studentId, term: termNumber } });
+    const grades = await this.gradeRepository.find({ where: { studentId, term: termNumber } });
+
+    // Using let so it works whether we import normally or use require
+    const PDFDocument = require('pdfkit');
+    const doc = new PDFDocument();
+    const buffers: Buffer[] = [];
+    doc.on('data', buffers.push.bind(buffers));
+
+    return new Promise((resolve) => {
+      doc.on('end', () => {
+        resolve(Buffer.concat(buffers));
+      });
+
+      doc.fontSize(20).text('Student Report Card' + (student.classId ? ` - Class ${student.classId}` : ''), { align: 'center' });
+      doc.moveDown();
+      doc.fontSize(14).text(`Student Name: ${student.fullName}`);
+      doc.text(`Student ID: ${student.id}`);
+      doc.text(`Term: ${termNumber}`);
+      doc.moveDown();
+
+      if (grades.length) {
+        doc.fontSize(12).text('Grades Breakdown:');
+        doc.moveDown(0.5);
+        grades.forEach(g => {
+          doc.text(` - ${getSubjectName(g.subjectId)}: ${g.score}%`);
+        });
+      } else {
+        doc.fontSize(12).text('No grades available for this term.');
+      }
+
+      doc.moveDown();
+      doc.fontSize(14).text('Performance Summary', { underline: true });
+      doc.moveDown(0.5);
+      if (report) {
+        doc.fontSize(12);
+        doc.text(`Total Score: ${report.total}`);
+        doc.text(`Average: ${report.average}%`);
+        doc.text(`Grade: ${report.grade}`);
+        doc.text(`Class Rank: ${report.rank}`);
+      } else {
+        doc.fontSize(12).text('Summary report has not been computed yet. Please run generate reports first.');
+      }
+
+      doc.end();
+    });
+  }
+
+  async generateClassReportPdf(className: string, termNumber: number): Promise<Buffer> {
+    const classId = parseInt(className);
+
+    // Fallback if class is a string
+    let actualClassId = classId;
+    if (isNaN(classId)) {
+      const classEntity = await this.classRepository.findOne({ where: { name: className } });
+      if (!classEntity) throw new NotFoundException(`Class ${className} not found`);
+      actualClassId = classEntity.id;
+    }
+
+    const PDFDocument = require('pdfkit');
+    const doc = new PDFDocument();
+    const buffers: Buffer[] = [];
+    doc.on('data', buffers.push.bind(buffers));
+
+    return new Promise(async (resolve) => {
+      doc.on('end', () => resolve(Buffer.concat(buffers)));
+
+      doc.fontSize(20).text(`Class ${actualClassId} Consolidated Report`, { align: 'center' });
+      doc.fontSize(14).text(`Term: ${termNumber}`, { align: 'center' });
+      doc.moveDown();
+
+      const reports = await this.reportRepository.find({ where: { classId: actualClassId, term: termNumber }, order: { rank: 'ASC' } });
+
+      if (reports.length === 0) {
+        doc.fontSize(12).text('No reports found for this class and term.');
+      } else {
+        doc.fontSize(12);
+        reports.forEach(r => {
+          doc.text(`Rank ${r.rank}: Student ID ${r.studentId} - Average: ${r.average}% (Grade: ${r.grade})`);
+        });
+      }
+
+      doc.end();
+    });
   }
 
   async generate(createReportDto: CreateReportDto) {
@@ -308,6 +418,8 @@ export class ReportService {
     let reports: Report[] = [];
     const classId = parseInt(className);
 
+    let actualClassId = classId;
+
     if (!isNaN(classId)) {
       reports = await this.reportRepository.find({
         where: { classId },
@@ -322,6 +434,8 @@ export class ReportService {
         throw new NotFoundException(`Class ${className} not found`);
       }
 
+      actualClassId = classEntity.id;
+
       reports = await this.reportRepository.find({
         where: { classId: classEntity.id },
         order: { rank: 'ASC' }
@@ -335,6 +449,24 @@ export class ReportService {
     const totalStudents = reports.length;
     const totalAverage = reports.reduce((sum, report) => sum + report.average, 0);
     const totalGrade = reports.reduce((sum, report) => sum + report.grade, 0);
+
+    const termNumber = reports[0]?.term || 1;
+    const classGrades = await this.gradeRepository.find({ where: { classId: actualClassId, term: termNumber } });
+
+    // Create the subject breakdown analytics!
+    const subjectAverages: Record<number, { total: number; count: number }> = {};
+    classGrades.forEach(g => {
+      if (!subjectAverages[g.subjectId]) {
+        subjectAverages[g.subjectId] = { total: 0, count: 0 };
+      }
+      subjectAverages[g.subjectId].total += Number(g.score); // Guarantee numeric addition
+      subjectAverages[g.subjectId].count += 1;
+    });
+
+    const subjectBreakdown: Record<string, number> = {};
+    for (const sid in subjectAverages) {
+      subjectBreakdown[getSubjectName(Number(sid))] = parseFloat((subjectAverages[sid].total / subjectAverages[sid].count).toFixed(2));
+    }
 
     const gradeDistribution = {
       'A+': reports.filter(r => r.grade >= 95).length,
@@ -355,6 +487,7 @@ export class ReportService {
       averageGrade: totalStudents > 0 ? parseFloat((totalGrade / totalStudents).toFixed(2)) : 0,
       highestScore: reports.length > 0 ? Math.max(...reports.map(r => r.average)) : 0,
       lowestScore: reports.length > 0 ? Math.min(...reports.map(r => r.average)) : 0,
+      subjectBreakdown: subjectBreakdown,
       gradeDistribution: gradeDistribution,
       topPerformers: reports.filter(r => r.rank <= 3).map(r => ({
         rank: r.rank,
